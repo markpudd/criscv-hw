@@ -27,8 +27,10 @@ module criscv(input  mclk,
                 output wire[1:0]   data_size,
                 output wire        data_m_valid,  // master valid
                 input            data_s_valid,
+                  output wire  flush_req,
+                  input wire  flush_done,
 
-                /*
+                
                 output reg [31:0] mem_address,
                 output reg mem_rw,
                 output [31:0] mem_write_data,
@@ -37,7 +39,7 @@ module criscv(input  mclk,
 
                 output reg   m_valid,
                 input        s_valid,
-                */
+
                 input sd_init_done);
 
 
@@ -259,7 +261,10 @@ module criscv(input  mclk,
 
                     // Pipeline IFEX Handshake
                     .IDEX_valid(IDEX_valid),
-                    .EX_ready(EX_ready));
+                    .EX_ready(EX_ready),
+                    
+                						.flush_req(flush_req),
+                	    .flush_done(flush_done));
 
 
 

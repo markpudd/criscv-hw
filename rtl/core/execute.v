@@ -52,12 +52,14 @@ module execute(input             mclk,
                  // Mem handshakes
                  output reg    m_valid_d,
                  input    s_valid_d,
-                input data_m_ready,
+                 input data_m_ready,
 
 
                  // Pipeline IFEX Handshake
                  input      IDEX_valid,
-                 output wire   EX_ready);
+                 output wire   EX_ready,
+                 output wire  flush_req,
+                 input wire  flush_done);
   //  Machine CSR offsets
   localparam MTS_BASE     = 12'h300;
   localparam MSTATUS  	 	= 12'h0;
@@ -114,6 +116,16 @@ module execute(input             mclk,
   wire misaligned_mem  = IDEX_valid && (is_load || is_store) && (
          (IDEX_funct3[1:0] == 2'b01 && ls_addr[0])           ||   // LH/LHU/SH
          (IDEX_funct3[1:0] == 2'b10 && ls_addr[1:0] != 2'b00));
+  wire        is_fence = (IDEX_opcode == 7'b0001111);
+
+  // Set when this FENCE's flush has completed, so we don't re-request while
+  // it's still sitting in EX (e.g. held by stall). Cleared once a different
+  // instruction is in EX - same idea as your last_pc check.
+  reg         fence_done_r;
+  reg  [31:0] fence_pc;
+  wire        fence_retired = fence_done_r & (IDEX_pc == fence_pc);
+
+  assign flush_req = sys_ready & IDEX_valid & is_fence & ~fence_retired;
 
   // wire misaligned_mem  = m_valid_d && (
   //       (mem_size_d == 2'b01 && mem_address_d[0])          ||   // halfword on odd address
@@ -191,6 +203,21 @@ module execute(input             mclk,
   wire alu_issue = sys_ready & IDEX_valid & IDEX_is_async & ~alu_req ; //& ~alu_complete;
   wire alu_done  = alu_req & ~alu_busy;
 
+
+  always @(posedge mclk)
+  begin
+    if (~reset)
+      fence_done_r <= 1'b0;
+    else if (flush_done)
+    begin
+      fence_done_r <= 1'b1;
+      fence_pc     <= IDEX_pc;
+    end
+    else if (IDEX_pc != fence_pc)
+      fence_done_r <= 1'b0;
+  end
+
+
   //---------------------------------------------------------------------------
   // Register file write port.
   //
@@ -226,13 +253,13 @@ module execute(input             mclk,
       else if (IDEX_valid && !alu_req) // & IDEX_valid)
       begin
         casex (IDEX_opcode)
-        7'b0010011,7'b0110011 :  // ALU
-        begin
-          rf_we    = ~IDEX_is_async;
-          rf_wdata = rd;
-          if (IDEX_is_async)
-            s_ready = 1'b0;      // keep div/mul in EX until alu_done
-        end
+          7'b0010011,7'b0110011 :  // ALU
+          begin
+            rf_we    = ~IDEX_is_async;
+            rf_wdata = rd;
+            if (IDEX_is_async)
+              s_ready = 1'b0;      // keep div/mul in EX until alu_done
+          end
           7'b1100011:
           begin // BRANCH
             branch_target = IDEX_pc + IDEX_imm;
@@ -279,9 +306,16 @@ module execute(input             mclk,
             rf_we    = 1'b1;  //(IDEX_rd !=0);
             rf_wdata = IDEX_pc+ IDEX_imm;
           end
-          7'b0001111 :  // FENCE
+          7'b0001111 :  // FENCE / FENCE.I
           begin
-            rf_we = 1'b0;
+            rf_we   = 1'b0;
+            s_ready = flush_done | fence_retired;     // stall until cache is clean
+            // FENCE.I: refetch everything after it, since IF may hold stale words
+            if (IDEX_funct3 == 3'b001 && (flush_done | fence_retired))
+            begin
+              branch_taken  = 1'b1;
+              branch_target = IDEX_pc + 4;
+            end
           end
           7'b1110011 :  // SYSYTEM
           begin
@@ -292,13 +326,13 @@ module execute(input             mclk,
                 begin
                   branch_taken  = 1'b1;
                   branch_target = mtvec;// + (11*4);
-               //   mcause = 11;
+                  //   mcause = 11;
                 end
                 else // (USM)RET
                 begin
                   branch_taken  = 1'b1;
                   branch_target = mepc;
-              //    mcause = 11;
+                  //    mcause = 11;
                 end
               end
               3'b001, 3'b010, 3'b011, 3'b101,3'b110,3'b111  :
@@ -349,7 +383,7 @@ module execute(input             mclk,
             begin
               branch_taken  = 1'b1;
               branch_target = mtvec;// + (11*4);
-          //    mcause = 4;
+              //    mcause = 4;
             end
 
           end
@@ -368,7 +402,7 @@ module execute(input             mclk,
             begin
               branch_taken  = 1'b1;
               branch_target = mtvec;// + (11*4);
-          //    mcause = 6;
+              //    mcause = 6;
             end
           end
           default :
@@ -407,8 +441,8 @@ module execute(input             mclk,
         if (IDEX_valid )
         begin
           if(IDEX_pc != last_pc)
-             minstret<=minstret+63'b1;
-             last_pc=IDEX_pc; 
+            minstret<=minstret+63'b1;
+          last_pc=IDEX_pc;
           if (alu_done)
           begin
             alu_req <= 0;
@@ -433,7 +467,7 @@ module execute(input             mclk,
                 if(misaligned_mem)
                 begin
                   mepc  <= IDEX_pc+4;
-                   mcause <= 6'd4 ;
+                  mcause <= 6'd4 ;
                 end
                 else
                 begin
@@ -451,7 +485,7 @@ module execute(input             mclk,
                 if(misaligned_mem)
                 begin
                   mepc  <= IDEX_pc+4;
-                 mcause <= 6'd6;
+                  mcause <= 6'd6;
                 end
                 else
                 begin
@@ -508,13 +542,20 @@ module execute(input             mclk,
                 3'b001, 3'b010, 3'b011, 3'b101, 3'b110, 3'b111 :
                 begin
                   case (IDEX_csr)                        // full 12-bit compare
-                    12'h300: mstatus  <= csr_wdata;
-                    12'h305: mtvec    <= csr_wdata;
-                    12'h340: mscratch <= csr_wdata;
-                    12'h341: mepc     <= csr_wdata;
-                    12'h342: mcause   <= csr_wdata;
-                    12'h343: mtval    <= csr_wdata;
-                    default: ;                           // counters/misa read-only
+                    12'h300:
+                      mstatus  <= csr_wdata;
+                    12'h305:
+                      mtvec    <= csr_wdata;
+                    12'h340:
+                      mscratch <= csr_wdata;
+                    12'h341:
+                      mepc     <= csr_wdata;
+                    12'h342:
+                      mcause   <= csr_wdata;
+                    12'h343:
+                      mtval    <= csr_wdata;
+                    default:
+                      ;                           // counters/misa read-only
                   endcase
                 end
                 default :

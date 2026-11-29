@@ -246,6 +246,8 @@ module top(input  mclk,
              .data_m_valid(data_m_valid),  // master valid
              .data_s_valid(data_s_valid),
 
+             	.flush_req(flush_req),
+        	    .flush_done(flush_done),
              .sd_init_done(sd_init_done));
 
 
@@ -271,7 +273,8 @@ module top(input  mclk,
           .inst_m_ready(inst_m_ready),
           .data_m_ready(data_m_ready),
 
-
+						.flush_req(flush_req),
+            .flush_done(flush_done),
           /*
           		.address(address),
           		.rw(rw),

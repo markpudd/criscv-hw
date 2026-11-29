@@ -24,14 +24,9 @@ module mmu(input clk,
 				output            data_s_valid,
 				output inst_m_ready,
 				output data_m_ready,
-/*				 input wire [31:0] address,
-				 input wire  rw,
-				 input wire[31:0] write_data,
-				 input wire[1:0] size,
-				 output wire[31:0] read_data,
-				 
-				 input wire       m_valid,  // master valid
-				 output          s_valid,  // slave valid*/
+
+				input wire  flush_req,
+                 output wire  flush_done,
 				 
 				output wire	  sd_ce,
 				output wire	[31:0]  sd_address,
@@ -106,6 +101,8 @@ module mmu(input clk,
 						.read_data(hbr_q),
 						.data_valid(mc_data_valid),
 						.busy(cache_busy),
+						.flush_req(flush_req),
+                	    .flush_done(flush_done),
 						
 						.sd_address(sd_address),
 						.sd_rw_req(sd_rw_req),
